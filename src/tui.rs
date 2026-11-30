@@ -1,5 +1,6 @@
 //! `hotkeys tui`: browse every binding, see which keys are free on a
-//! keyboard map, add / edit / delete binds, record a key press, save, build.
+//! keyboard map, add / edit / delete binds, record a key press, save, build,
+//! ask aichat which bindings fit the search text (Ctrl-S).
 //!
 //! Edits live in an in-memory copy of the config; `w` writes only the lists
 //! that changed (skhd.groups, hammerspoon.binds / remaps, alfred.hotkeys),
@@ -22,6 +23,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, TableState, Wrap};
 use ratatui::{DefaultTerminal, Frame};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver};
+use std::time::Duration;
 
 // ------------------------------------------------------------ model
 
@@ -130,6 +133,9 @@ struct App {
     entries: Vec<Entry>,
     tool_filter: usize, // index into TOOLS
     search: String,
+    /// AI search (Ctrl-S): pending reply, current result
+    ai_rx: Option<Receiver<(String, Result<crate::ai::Answer>)>>,
+    ai: Option<AiHit>,
     table: TableState,
     mode: Mode,
     focus: Focus,
@@ -138,6 +144,12 @@ struct App {
     map_cursor: (usize, usize),
     status: String,
     enhanced: bool,
+}
+
+struct AiHit {
+    query: String,
+    ids: Vec<usize>, // into entries, most relevant first
+    answer: String,
 }
 
 const TOOLS: [&str; 6] = [
@@ -358,6 +370,8 @@ impl App {
             entries,
             tool_filter: 0,
             search: String::new(),
+            ai_rx: None,
+            ai: None,
             table,
             mode: Mode::Normal,
             focus: Focus::List,
@@ -371,9 +385,13 @@ impl App {
 
     fn visible(&self) -> Vec<usize> {
         let q = self.search.to_lowercase();
-        self.entries
-            .iter()
-            .enumerate()
+        let order: Vec<usize> = match &self.ai {
+            Some(hit) => hit.ids.clone(),
+            None => (0..self.entries.len()).collect(),
+        };
+        order
+            .into_iter()
+            .map(|i| (i, &self.entries[i]))
             .filter(|(_, e)| match TOOLS[self.tool_filter] {
                 "all" | "free text" => true,
                 t => e.tool == t,
@@ -398,12 +416,76 @@ impl App {
 
     fn refresh(&mut self) {
         self.entries = build_entries(&self.cfg, &self.kb_claims);
+        // AI ids point into the old entry list
+        self.ai = None;
         let n = self.visible().len();
         if let Some(i) = self.table.selected() {
             if i >= n {
                 self.table.select(if n == 0 { None } else { Some(n - 1) });
             }
         }
+    }
+
+    /// Ctrl-S: the search text goes to aichat instead of substring matching.
+    fn ask_ai(&mut self) {
+        let q = self.search.trim().to_string();
+        if self.ai_rx.is_some() {
+            self.status = "ai: still asking…".into();
+        } else if q.is_empty() {
+            self.status = "ai: type a question after / first, then Ctrl-S".into();
+        } else {
+            self.start_ai(q);
+        }
+    }
+
+    /// Send the question to aichat on a thread; `poll_ai` picks up the reply.
+    fn start_ai(&mut self, question: String) {
+        let rows: Vec<Vec<String>> = self
+            .entries
+            .iter()
+            .map(|e| {
+                vec![
+                    e.key.clone(),
+                    e.tool.to_string(),
+                    e.mode.clone(),
+                    e.group.clone(),
+                    e.action.clone(),
+                ]
+            })
+            .collect();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let r = crate::ai::ask(&rows, &question);
+            let _ = tx.send((question, r));
+        });
+        self.ai_rx = Some(rx);
+        self.status = "asking aichat…".into();
+    }
+
+    /// True if a reply arrived (needs a redraw).
+    fn poll_ai(&mut self) -> bool {
+        let Some(rx) = &self.ai_rx else {
+            return false;
+        };
+        let Ok((query, r)) = rx.try_recv() else {
+            return false;
+        };
+        self.ai_rx = None;
+        match r {
+            Ok(a) => {
+                self.status = format!("ai: {} match(es) · Esc clears", a.ids.len());
+                self.search.clear();
+                self.ai = Some(AiHit {
+                    query,
+                    ids: a.ids,
+                    answer: a.text,
+                });
+                self.table.select(Some(0));
+                self.focus = Focus::List;
+            }
+            Err(e) => self.status = format!("ai: {}", format!("{e:#}").replace('\n', " · ")),
+        }
+        true
     }
 
     fn is_dirty(&self) -> bool {
@@ -952,6 +1034,14 @@ fn draw(f: &mut Frame, app: &mut App) {
     if !app.search.is_empty() || matches!(app.mode, Mode::Search) {
         hdr.push(Span::raw(format!("  /{}", app.search)));
     }
+    if app.ai_rx.is_some() {
+        hdr.push(Span::styled("  ai: asking…", Style::new().fg(Color::Magenta)));
+    } else if let Some(hit) = &app.ai {
+        hdr.push(Span::styled(
+            format!("  ai: {}", hit.query),
+            Style::new().fg(Color::Magenta),
+        ));
+    }
     if app.is_dirty() {
         hdr.push(Span::styled("  ● unsaved", Style::new().fg(Color::Yellow)));
     }
@@ -1081,17 +1171,26 @@ fn draw(f: &mut Frame, app: &mut App) {
             ]));
         }
         v
-    } else if let Some(e) = app.selected() {
-        vec![
-            Line::from(Span::styled(e.key.clone(), Style::new().bold())),
-            Line::from(vec![
-                Span::styled(e.tool, Style::new().fg(tool_color(e.tool))),
-                Span::raw(format!("  {}  {}", e.group, e.mode)),
-            ]),
-            Line::raw(e.action.clone()),
-        ]
     } else {
-        vec![Line::raw("no binding selected")]
+        let mut v = match app.selected() {
+            Some(e) => vec![
+                Line::from(Span::styled(e.key.clone(), Style::new().bold())),
+                Line::from(vec![
+                    Span::styled(e.tool, Style::new().fg(tool_color(e.tool))),
+                    Span::raw(format!("  {}  {}", e.group, e.mode)),
+                ]),
+                Line::raw(e.action.clone()),
+            ],
+            None => vec![Line::raw("no binding selected")],
+        };
+        if let Some(hit) = app.ai.as_ref().filter(|h| !h.answer.is_empty()) {
+            v.push(Line::raw(""));
+            v.push(Line::from(vec![
+                Span::styled("ai ", Style::new().fg(Color::Magenta).bold()),
+                Span::raw(hit.answer.clone()),
+            ]));
+        }
+        v
     };
     f.render_widget(
         Paragraph::new(detail)
@@ -1102,9 +1201,9 @@ fn draw(f: &mut Frame, app: &mut App) {
 
     // footer
     let help = match &app.mode {
-        Mode::Search => "type to filter · Enter/Esc done",
+        Mode::Search => "type to filter · Ctrl-S ask aichat instead · Enter/Esc done",
         _ if app.focus == Focus::Map => "hjkl/arrows key · c/o/t/s/H/n mods · M mode · Enter bind/edit · Tab list · ? help",
-        _ => "j/k move · / search · f tool · e edit · a add · d delete · Tab map · c/o/t/s/H/n map mods · w save · b build · q quit · ? help",
+        _ => "j/k move · / search · Ctrl-S ai search · f tool · e edit · a add · d delete · Tab map · c/o/t/s/H/n map mods · w save · b build · q quit · ? help",
     };
     let msg = if app.status.is_empty() {
         String::new()
@@ -1159,6 +1258,7 @@ fn draw(f: &mut Frame, app: &mut App) {
 
 const HELP: &[&str] = &[
     "list:  j/k ↑↓ move · / search · f cycle tool filter",
+    "       Ctrl-S ask aichat about the search text · Esc clear",
     "       e / Enter edit · a add · d delete",
     "map:   which keys are free for a modifier set, coloured by owner",
     "       c cmd · o alt · t ctrl · s shift · H hyper · n none (any pane)",
@@ -1292,6 +1392,7 @@ fn on_key(app: &mut App, k: KeyEvent) -> Flow {
     match mode {
         Mode::Help => {}
         Mode::Search => match k.code {
+            KeyCode::Char('s') if k.modifiers.contains(KeyModifiers::CONTROL) => app.ask_ai(),
             KeyCode::Enter | KeyCode::Esc => {}
             KeyCode::Backspace => {
                 app.search.pop();
@@ -1398,6 +1499,10 @@ fn on_key(app: &mut App, k: KeyEvent) -> Flow {
         }
         Mode::Normal => {
             app.status.clear();
+            if k.code == KeyCode::Char('s') && k.modifiers.contains(KeyModifiers::CONTROL) {
+                app.ask_ai();
+                return Flow::Go;
+            }
             // map modifiers / mode: from either pane (no list key uses these)
             let toggle =
                 |m: &mut Option<Side>| *m = if m.is_some() { None } else { Some(Side::Any) };
@@ -1507,7 +1612,12 @@ fn on_key(app: &mut App, k: KeyEvent) -> Flow {
                     app.search.clear();
                     app.mode = Mode::Search;
                 }
-                KeyCode::Esc => app.search.clear(),
+                KeyCode::Esc => {
+                    app.search.clear();
+                    if app.ai.take().is_some() {
+                        app.table.select(Some(0));
+                    }
+                }
                 KeyCode::Char('f') => {
                     app.tool_filter = (app.tool_filter + 1) % 5;
                     app.table.select(Some(0));
@@ -1570,6 +1680,12 @@ pub fn run(cfg_path: &Path) -> Result<()> {
 fn event_loop(term: &mut DefaultTerminal, app: &mut App) -> Result<()> {
     loop {
         term.draw(|f| draw(f, app))?;
+        // poll while an aichat reply is pending so it shows without a key press
+        while app.ai_rx.is_some() && !event::poll(Duration::from_millis(100))? {
+            if app.poll_ai() {
+                term.draw(|f| draw(f, app))?;
+            }
+        }
         let Event::Key(k) = event::read()? else {
             continue;
         };
@@ -1747,6 +1863,27 @@ mod tests {
                 println!("{}", String::from_utf8_lossy(line));
             }
         }
+    }
+
+    #[test]
+    fn ai_only_on_ctrl_s() {
+        let (dir, main) = temp_cfg();
+        let mut app = App::new(&main, false).unwrap();
+        let ctrl_s = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL);
+        // empty search: Ctrl-S asks nothing, and never toggles shift on the map
+        let mods = app.map_mods;
+        on_key(&mut app, ctrl_s);
+        assert!(app.ai_rx.is_none());
+        assert!(app.map_mods == mods);
+        // typing a search (and Enter) stays a plain substring filter
+        on_key(&mut app, kev(KeyCode::Char('/'), KeyModifiers::NONE));
+        for c in "terminal".chars() {
+            on_key(&mut app, kev(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        assert!(matches!(app.mode, Mode::Search));
+        on_key(&mut app, kev(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.ai_rx.is_none() && app.ai.is_none());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

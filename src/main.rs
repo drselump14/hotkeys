@@ -1,3 +1,4 @@
+mod ai;
 mod alfred;
 mod apps;
 mod banner;
@@ -61,7 +62,11 @@ enum Cmd {
         #[arg(long)]
         mode: Option<String>,
         /// Substring match on key, group or action
+        /// (with --ai: a question in plain words)
         query: Option<String>,
+        /// Ask aichat which bindings match QUERY ($HOTKEYS_AI_MODEL picks the model)
+        #[arg(long, requires = "query")]
+        ai: bool,
     },
     /// Write a hotkeys.yaml from an existing skhdrc (+ Karabiner F-key relays)
     Import {
@@ -623,6 +628,7 @@ fn list(
     via: Option<Target>,
     mode: Option<String>,
     query: Option<String>,
+    ai: bool,
 ) -> Result<()> {
     let c = config::load(cfg)?;
     let r = config::resolve(&c)?;
@@ -642,7 +648,7 @@ fn list(
             ),
         ]
     });
-    let rows: Vec<[String; 5]> = r
+    let mut rows: Vec<[String; 5]> = r
         .bindings
         .iter()
         .filter(|b| via.is_none_or(|v| b.target == v))
@@ -664,12 +670,24 @@ fn list(
             via.is_none_or(|v| v == Target::Alfred) && mode.as_ref().is_none_or(|m| m == "default")
         }))
         .filter(|row| {
-            query.as_ref().is_none_or(|q| {
+            ai || query.as_ref().is_none_or(|q| {
                 row.iter()
                     .any(|c| c.to_lowercase().contains(&q.to_lowercase()))
             })
         })
         .collect();
+    let mut answer = None;
+    if ai {
+        let q = query.as_deref().unwrap_or_default();
+        // model sees key | tool | mode | group | action, like the TUI
+        let cells: Vec<Vec<String>> = rows
+            .iter()
+            .map(|r| vec![r[0].clone(), r[2].clone(), r[1].clone(), r[3].clone(), r[4].clone()])
+            .collect();
+        let a = ai::ask(&cells, q)?;
+        rows = a.ids.iter().map(|&i| rows[i].clone()).collect();
+        answer = Some(a.text);
+    }
     let head = ["KEY", "MODE", "TARGET", "GROUP", "ACTION"].map(String::from);
     let w: Vec<usize> = (0..4)
         .map(|i| {
@@ -693,6 +711,9 @@ fn list(
             w2 = w[2],
             w3 = w[3]
         );
+    }
+    if let Some(a) = answer.filter(|a| !a.is_empty()) {
+        println!("\n{a}");
     }
     Ok(())
 }
@@ -812,7 +833,12 @@ fn main() -> Result<()> {
             println!("ok: {}", g.summary());
             Ok(())
         }
-        Cmd::List { via, mode, query } => list(&cfg, via, mode, query),
+        Cmd::List {
+            via,
+            mode,
+            query,
+            ai,
+        } => list(&cfg, via, mode, query, ai),
         Cmd::Import {
             what: ImportWhat::Alfred { dry_run },
         } => alfred::import(&cfg, dry_run),

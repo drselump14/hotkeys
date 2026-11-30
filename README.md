@@ -27,6 +27,7 @@ hotkeys              # build all targets (= hotkeys build)
 hotkeys diff         # what would change
 hotkeys check        # validate, find clashes; writes nothing
 hotkeys list [query] [--via skhd] [--mode resize]
+hotkeys list --ai "what opens a terminal?"   # aichat picks matching bindings + answers
 hotkeys edit         # $EDITOR, then build
 hotkeys tui          # browse, keyboard map, add/edit/delete, record keys, save, build
 hotkeys tidy [-n]    # rewrite into short forms (ranges, then:, rule defaults); refuses if meaning changes
@@ -81,7 +82,11 @@ skhd:        { target_path, shell, paths, blacklist, modes: {...},
 
 ## TUI
 
-`hotkeys tui`: every binding in one table (search `/`, filter by tool `f`), and a keyboard map answering "which keys are free with these modifiers?" (`c` cmd, `o` alt, `t` ctrl, `s` shift, `H` hyper, `n` none — from either pane; `M` cycles skhd modes; `Tab` focuses the map, hjkl or arrows pick a key) coloured by who owns each key: skhd, Hammerspoon, Alfred, Karabiner, or free. `Enter` on a free key binds it, on a taken one edits it. Forms cover skhd binds, Hammerspoon binds/remaps and Alfred hotkeys; `Ctrl-R` in a key field records the next key press (needs the kitty keyboard protocol; combos skhd/Karabiner already grab never reach the terminal). Every change is checked like `hotkeys check` (conflicts included) before it's applied; `w` writes only the lists that changed, after confirming the files read back to the same config; `b` saves and builds. Karabiner rules are shown, edited in karabiner.yaml.
+`hotkeys tui`: every binding in one table (search `/` — plain substring match; `Ctrl-S` sends the search text to aichat instead — filter by tool `f`), and a keyboard map answering "which keys are free with these modifiers?" (`c` cmd, `o` alt, `t` ctrl, `s` shift, `H` hyper, `n` none — from either pane; `M` cycles skhd modes; `Tab` focuses the map, hjkl or arrows pick a key) coloured by who owns each key: skhd, Hammerspoon, Alfred, Karabiner, or free. `Enter` on a free key binds it, on a taken one edits it. Forms cover skhd binds, Hammerspoon binds/remaps and Alfred hotkeys; `Ctrl-R` in a key field records the next key press (needs the kitty keyboard protocol; combos skhd/Karabiner already grab never reach the terminal). Every change is checked like `hotkeys check` (conflicts included) before it's applied; `w` writes only the lists that changed, after confirming the files read back to the same config; `b` saves and builds. Karabiner rules are shown, edited in karabiner.yaml.
+
+## AI search
+
+`hotkeys list --ai "<question>"` and `Ctrl-S` in the TUI (after typing at `/`) send every binding (key, tool, mode, group, action) plus the question to [aichat](https://github.com/sigoden/aichat); the model returns the relevant bindings, most relevant first, and a one- or two-sentence answer. Nothing goes to aichat unless you ask that way. The TUI filters the table to those bindings and shows the answer under the detail pane; `Esc` clears it. `$HOTKEYS_AI_MODEL` picks the model (`aichat -m`), else aichat's default. The answer is the model's word: for "is this key free?" the keyboard map is the source of truth.
 
 ## Short forms
 
