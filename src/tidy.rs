@@ -224,7 +224,7 @@ pub fn compact_group(g: &mut Group) {
 }
 
 /// Groups in block style, one bind per line (flow) where it fits.
-fn emit_groups(groups: &[Group]) -> Result<String> {
+pub fn emit_groups(groups: &[Group]) -> Result<String> {
     let mut o = String::new();
     for (i, g) in groups.iter().enumerate() {
         if i > 0 {

@@ -12,6 +12,7 @@ mod kbrules;
 mod keys;
 mod skhd;
 mod tidy;
+mod tui;
 mod yamledit;
 
 use anyhow::{bail, Context, Result};
@@ -69,6 +70,8 @@ enum Cmd {
     },
     /// Open the config in $EDITOR, then build
     Edit,
+    /// Browse, map and edit bindings in a terminal UI
+    Tui,
     /// Write hotkeys.schema.json next to the config and add the
     /// yaml-language-server modeline to it (completion + checks in your editor)
     Schema {
@@ -872,6 +875,7 @@ fn main() -> Result<()> {
         }
         Cmd::Convert { dir } => convert(&cfg, dir),
         Cmd::Tidy { dry_run } => tidy::run(&cfg, dry_run),
+        Cmd::Tui => tui::run(&cfg),
         Cmd::Split { dry_run } => {
             files::split(&cfg, dry_run)?;
             if !dry_run && cfg.with_file_name("hotkeys.schema.json").exists() {

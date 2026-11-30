@@ -5,7 +5,7 @@
 
 use crate::keys::{self, Combo};
 use anyhow::{bail, Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -21,16 +21,18 @@ pub struct AlfredCfg {
     pub hotkeys: Vec<AlfredHotkey>,
 }
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct AlfredHotkey {
     /// Workflow bundle id (or its exact name).
     pub workflow: String,
     pub key: String,
     /// Which hotkey trigger, if the workflow has several: uid prefix or note text.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub slot: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub desc: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub off: bool,
 }
 

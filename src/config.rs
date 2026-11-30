@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::PathBuf;
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Default, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     #[serde(default)]
@@ -24,7 +24,7 @@ pub struct Config {
     pub include: IndexMap<String, String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct SkhdCfg {
     #[serde(default = "d_skhd_path")]
@@ -57,7 +57,7 @@ impl Default for SkhdCfg {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct KarabinerCfg {
     #[serde(default = "d_kb_path")]
@@ -105,7 +105,7 @@ impl Default for KarabinerCfg {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct HsCfg {
     #[serde(default = "d_hs_path")]
@@ -118,19 +118,20 @@ pub struct HsCfg {
     pub binds: Vec<Bind>,
 }
 
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Serialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Remap {
     pub from: String,
     pub to: String,
     /// Only in these apps (names or bundle ids).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub apps: Vec<String>,
     /// Everywhere except these apps.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unless_apps: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub desc: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub off: bool,
 }
 fn d_hs_path() -> String {

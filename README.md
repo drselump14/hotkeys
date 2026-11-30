@@ -28,6 +28,7 @@ hotkeys diff         # what would change
 hotkeys check        # validate, find clashes; writes nothing
 hotkeys list [query] [--via skhd] [--mode resize]
 hotkeys edit         # $EDITOR, then build
+hotkeys tui          # browse, keyboard map, add/edit/delete, record keys, save, build
 hotkeys tidy [-n]    # rewrite into short forms (ranges, then:, rule defaults); refuses if meaning changes
 hotkeys schema       # hotkeys.schema.json + yaml-language-server modeline (nvim completion/checks)
 hotkeys import skhd  # bootstrap yaml from skhdrc (+ Karabiner F-key relays)
@@ -77,6 +78,10 @@ hammerspoon: { target_path, remaps: [{ from, to, apps | unless_apps }], binds: [
 skhd:        { target_path, shell, paths, blacklist, modes: {...},
                groups: [ { name, in?, apps?, binds: [...] } ] }
 ```
+
+## TUI
+
+`hotkeys tui`: every binding in one table (search `/`, filter by tool `f`), and a keyboard map answering "which keys are free with these modifiers?" (`c` cmd, `o` alt, `t` ctrl, `s` shift, `H` hyper, `n` none — from either pane; `M` cycles skhd modes; `Tab` focuses the map, hjkl or arrows pick a key) coloured by who owns each key: skhd, Hammerspoon, Alfred, Karabiner, or free. `Enter` on a free key binds it, on a taken one edits it. Forms cover skhd binds, Hammerspoon binds/remaps and Alfred hotkeys; `Ctrl-R` in a key field records the next key press (needs the kitty keyboard protocol; combos skhd/Karabiner already grab never reach the terminal). Every change is checked like `hotkeys check` (conflicts included) before it's applied; `w` writes only the lists that changed, after confirming the files read back to the same config; `b` saves and builds. Karabiner rules are shown, edited in karabiner.yaml.
 
 ## Short forms
 
