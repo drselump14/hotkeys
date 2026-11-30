@@ -1,0 +1,215 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "hotkeys.yaml",
+  "description": "One place for global hotkeys; `hotkeys` compiles it to skhd, Karabiner-Elements and Hammerspoon.",
+  "type": ["object", "null"],
+  "additionalProperties": false,
+  "properties": {
+    "include": {
+      "type": "object",
+      "description": "app -> file holding that section (relative to this file, or ~/...).",
+      "additionalProperties": false,
+      "properties": {
+        "skhd": { "type": "string", "default": "skhd.yaml" },
+        "karabiner": { "type": "string", "default": "karabiner.yaml" },
+        "hammerspoon": { "type": "string", "default": "hammerspoon.yaml" }
+      }
+    },
+    "karabiner": { "$ref": "#/definitions/karabiner" },
+    "hammerspoon": { "$ref": "#/definitions/hammerspoon" },
+    "skhd": { "$ref": "#/definitions/skhd" }
+  },
+  "definitions": {
+    "key": {
+      "type": "string",
+      "description": "mod+mod+key. Mods: cmd alt ctrl shift fn (l/r prefix = one side), hyper, meh. Keys: a-z 0-9 f1-f20 return tab space backspace delete escape comma period slash semicolon quote minus equal lbracket rbracket backslash grave left right up down home end pageup pagedown caps_lock eisuu kana. In skhd/hammerspoon binds one {a,b,c} or {1..9} group expands to several binds.",
+      "examples": ["hyper+t", "lcmd+lctrl+return", "alt+{1..9}", "lcmd+{h,j,k,l}", "escape"]
+    },
+    "cmd": {
+      "description": "Shell command; a list is joined with \"; \".",
+      "oneOf": [
+        { "type": "string" },
+        { "type": "array", "items": { "type": "string" } }
+      ]
+    },
+    "apps": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "App names or bundle ids.",
+      "examples": [["Firefox", "com.apple.Safari"]]
+    },
+    "target_path": { "type": "string", "description": "Generated file." },
+
+    "skhd": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "target_path": { "$ref": "#/definitions/target_path", "default": "~/.config/skhd/skhdrc" },
+        "shell": { "type": "string", "description": "skhd .shell", "examples": ["/bin/sh"] },
+        "paths": { "type": "array", "items": { "type": "string" }, "description": "skhd .path entries" },
+        "blacklist": { "type": "array", "items": { "type": "string" }, "description": "No hotkey fires while one of these apps is frontmost." },
+        "modes": {
+          "type": "object",
+          "description": "skhd modes; `default` may be listed to give it an on_enter command.",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "capture": { "type": "boolean", "description": "Swallow keys with no binding in this mode (skhd @)." },
+              "on_enter": { "$ref": "#/definitions/cmd" }
+            }
+          }
+        },
+        "groups": { "type": "array", "items": { "$ref": "#/definitions/skhd_group" } }
+      }
+    },
+    "skhd_group": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string" },
+        "in": { "type": "string", "description": "Bind only inside this skhd mode." },
+        "apps": { "$ref": "#/definitions/apps" },
+        "then": { "$ref": "#/definitions/cmd", "description": "Appended (after \"; \") to every run in the group." },
+        "binds": { "type": "array", "items": { "$ref": "#/definitions/skhd_bind" } }
+      }
+    },
+    "skhd_bind": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key"],
+      "properties": {
+        "key": { "$ref": "#/definitions/key" },
+        "run": { "$ref": "#/definitions/cmd" },
+        "mode": { "type": "string", "description": "Switch to this skhd mode." },
+        "send": { "type": "string", "description": "Forward this key instead (needs apps)." },
+        "in": { "type": "string" },
+        "apps": { "$ref": "#/definitions/apps" },
+        "desc": { "type": "string" },
+        "off": { "type": "boolean" }
+      },
+      "oneOf": [
+        { "required": ["run"] },
+        { "required": ["mode"] },
+        { "required": ["send"] }
+      ]
+    },
+
+    "hammerspoon": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "target_path": { "$ref": "#/definitions/target_path", "default": "~/.hammerspoon/hotkeys.lua" },
+        "remaps": {
+          "type": "array",
+          "description": "Key -> key remaps via one event tap.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["from", "to"],
+            "properties": {
+              "from": { "$ref": "#/definitions/key" },
+              "to": { "$ref": "#/definitions/key" },
+              "apps": { "$ref": "#/definitions/apps" },
+              "unless_apps": { "$ref": "#/definitions/apps" },
+              "desc": { "type": "string" },
+              "off": { "type": "boolean" }
+            }
+          }
+        },
+        "binds": { "type": "array", "items": { "$ref": "#/definitions/hs_bind" } }
+      }
+    },
+    "hs_bind": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key"],
+      "properties": {
+        "key": { "$ref": "#/definitions/key" },
+        "lua": { "type": "string", "description": "Lua run on press." },
+        "setup": { "type": "string", "description": "Lua run once at load with `mods` / `key` from this bind, for modules that bind keys themselves.", "examples": ["require(\"vimouse\")(mods, key)"] },
+        "run": { "$ref": "#/definitions/cmd" },
+        "desc": { "type": "string" },
+        "off": { "type": "boolean" }
+      },
+      "oneOf": [
+        { "required": ["lua"] },
+        { "required": ["setup"] },
+        { "required": ["run"] }
+      ]
+    },
+
+    "karabiner": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "target_path": { "$ref": "#/definitions/target_path", "default": "~/.config/karabiner/karabiner.json" },
+        "profile": { "type": "string", "description": "Profile name; omit = the selected profile." },
+        "paths": { "type": "array", "items": { "type": "string" }, "description": "Prepended to PATH for `shell:` commands." },
+        "rules": { "type": "array", "items": { "$ref": "#/definitions/kb_rule" } },
+        "parameters": { "type": "object" },
+        "simple_modifications": { "type": "array", "items": { "$ref": "#/definitions/kb_simple" } },
+        "fn_function_keys": { "type": "array", "items": { "$ref": "#/definitions/kb_simple" } },
+        "devices": { "type": "array", "items": { "$ref": "#/definitions/kb_device" } },
+        "virtual_hid_keyboard": { "type": "object" }
+      }
+    },
+    "kb_rule": {
+      "type": "object",
+      "required": ["description", "manipulators"],
+      "properties": {
+        "description": { "type": "string" },
+        "apps": { "$ref": "#/definitions/apps", "description": "Every manipulator only in these apps." },
+        "unless_apps": { "$ref": "#/definitions/apps" },
+        "conditions": { "type": "array", "items": { "type": "object" }, "description": "Added to every manipulator." },
+        "optional": { "type": "array", "items": { "type": "string" }, "description": "from.modifiers.optional for manipulators that don't set their own." },
+        "manipulators": { "type": "array", "items": { "$ref": "#/definitions/kb_manipulator" } }
+      }
+    },
+    "kb_event": {
+      "description": "A key like `cmd+left`, a raw key_code like `vk_launchpad`, or a Karabiner event object (`key:` and `shell:` shorthands allowed).",
+      "oneOf": [{ "type": "string" }, { "type": "object" }]
+    },
+    "kb_to": {
+      "oneOf": [
+        { "$ref": "#/definitions/kb_event" },
+        { "type": "array", "items": { "$ref": "#/definitions/kb_event" } }
+      ]
+    },
+    "kb_manipulator": {
+      "type": "object",
+      "properties": {
+        "type": { "type": "string", "default": "basic" },
+        "from": { "$ref": "#/definitions/kb_event" },
+        "to": { "$ref": "#/definitions/kb_to" },
+        "to_if_alone": { "$ref": "#/definitions/kb_to" },
+        "to_if_held_down": { "$ref": "#/definitions/kb_to" },
+        "to_after_key_up": { "$ref": "#/definitions/kb_to" },
+        "apps": { "$ref": "#/definitions/apps" },
+        "unless_apps": { "$ref": "#/definitions/apps" },
+        "conditions": { "type": "array", "items": { "type": "object" } },
+        "description": { "type": "string" }
+      }
+    },
+    "kb_device": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "Label for you; not written to karabiner.json." },
+        "keyboard": { "type": "string", "pattern": "^\\d+:\\d+$", "description": "vendor_id:product_id of a keyboard (instead of identifiers).", "examples": ["1452:835"] },
+        "swap": { "type": "array", "items": { "type": "string" }, "minItems": 2, "maxItems": 2, "description": "Swap two keys (a->b, b->a), e.g. [caps_lock, lctrl]." },
+        "identifiers": { "type": "object" },
+        "simple_modifications": { "type": "array", "items": { "$ref": "#/definitions/kb_simple" } },
+        "fn_function_keys": { "type": "array", "items": { "$ref": "#/definitions/kb_simple" } }
+      }
+    },
+    "kb_simple": {
+      "type": "object",
+      "required": ["from", "to"],
+      "properties": {
+        "from": { "$ref": "#/definitions/kb_event" },
+        "to": { "$ref": "#/definitions/kb_to" }
+      }
+    }
+  }
+}
