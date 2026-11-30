@@ -13,7 +13,7 @@ use anyhow::{bail, Context, Result};
 use serde::de::DeserializeOwned;
 use std::path::{Path, PathBuf};
 
-pub const APPS: [&str; 3] = ["karabiner", "hammerspoon", "skhd"];
+pub const APPS: [&str; 4] = ["karabiner", "hammerspoon", "skhd", "alfred"];
 
 /// Where a section lives. `own`: an included file (body at indent 0).
 #[derive(Clone, Debug)]
@@ -170,6 +170,7 @@ pub fn load_with(cfg: &Path, overrides: &[(PathBuf, String)]) -> Result<Config> 
         match app.as_str() {
             "skhd" => c.skhd = parse_or_default::<SkhdCfg>(&t, p)?,
             "karabiner" => c.karabiner = parse_or_default::<KarabinerCfg>(&t, p)?,
+            "alfred" => c.alfred = parse_or_default::<crate::alfred::AlfredCfg>(&t, p)?,
             _ => c.hammerspoon = parse_or_default::<HsCfg>(&t, p)?,
         }
     }
@@ -305,6 +306,7 @@ pub fn outputs(c: &Config) -> Result<Vec<String>> {
         crate::hammerspoon::render(&r, "")?,
         crate::kbrules::canonical(&kb).to_string(),
         format!("{} {}", c.skhd.target_path, c.hammerspoon.target_path),
+        format!("{:?}", c.alfred),
     ])
 }
 

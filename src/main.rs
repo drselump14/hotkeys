@@ -1,3 +1,4 @@
+mod alfred;
 mod apps;
 mod banner;
 mod braces;
@@ -111,6 +112,13 @@ enum ImportWhat {
         #[arg(long)]
         force: bool,
     },
+    /// Write alfred.yaml from the hotkeys set in Alfred's workflows and add
+    /// it to `include:`
+    Alfred {
+        /// Print instead of writing
+        #[arg(short = 'n', long)]
+        dry_run: bool,
+    },
     /// Add Karabiner rules to hotkeys.yaml from the web, a file, or (no SOURCE)
     /// the local karabiner.json, which also brings over its profile settings
     Karabiner {
@@ -151,13 +159,19 @@ enum ConvertDir {
 
 impl clap::ValueEnum for Target {
     fn value_variants<'a>() -> &'a [Self] {
-        &[Target::Skhd, Target::Karabiner, Target::Hammerspoon]
+        &[
+            Target::Skhd,
+            Target::Karabiner,
+            Target::Hammerspoon,
+            Target::Alfred,
+        ]
     }
     fn to_possible_value(&self) -> Option<clap::builder::PossibleValue> {
         Some(clap::builder::PossibleValue::new(match self {
             Target::Skhd => "skhd",
             Target::Karabiner => "karabiner",
             Target::Hammerspoon => "hammerspoon",
+            Target::Alfred => "alfred",
         }))
     }
 }
@@ -247,13 +261,55 @@ fn check_key_conflicts(cfg: &config::Config, r: &Resolved) -> Result<()> {
             ));
         }
     }
+    // Alfred hotkeys: against everything above and each other
+    let mut alf: Vec<(String, keys::Combo)> = vec![];
+    for h in cfg.alfred.hotkeys.iter().filter(|h| !h.off) {
+        let c = keys::parse(&h.key).with_context(|| format!("alfred.hotkeys `{}`", h.workflow))?;
+        alfred::check_combo(&c).with_context(|| format!("alfred.hotkeys `{}`", h.workflow))?;
+        let who = format!("alfred `{}`", h.workflow);
+        for (w, o) in &alf {
+            if o.overlaps(&c) {
+                errs.push(format!("{who} and {w} both use `{c}`"));
+            }
+        }
+        for b in r.bindings.iter().filter(|b| b.combo.overlaps(&c)) {
+            errs.push(format!("{who} uses `{c}`, also {}", b.label()));
+        }
+        for (d, _) in claims.iter().filter(|(_, k)| k.overlaps(&c)) {
+            errs.push(format!(
+                "{who} uses `{c}`, also karabiner.rules \"{d}\" (Karabiner fires first)"
+            ));
+        }
+        alf.push((who, c));
+    }
     if !errs.is_empty() {
         bail!("key conflicts (nothing written):\n  {}", errs.join("\n  "));
     }
     Ok(())
 }
 
-fn generate(cfg_path: &Path, only: &[Target]) -> Result<(Vec<Output>, Resolved, Vec<String>)> {
+/// Everything a build would do.
+struct Gen {
+    outs: Vec<Output>,
+    r: Resolved,
+    warnings: Vec<String>,
+    /// Alfred hotkeys to set via alf, and the config to run alf with
+    alfred: Vec<alfred::Change>,
+    alfred_cfg: alfred::AlfredCfg,
+}
+
+impl Gen {
+    fn summary(&self) -> String {
+        let n = self.alfred_cfg.hotkeys.iter().filter(|h| !h.off).count();
+        if n > 0 {
+            format!("{}, alfred {n}", summary(&self.r))
+        } else {
+            summary(&self.r)
+        }
+    }
+}
+
+fn generate(cfg_path: &Path, only: &[Target]) -> Result<Gen> {
     let cfg = config::load(cfg_path)?;
     let r = config::resolve(&cfg)?;
     check_key_conflicts(&cfg, &r)?;
@@ -388,7 +444,19 @@ fn generate(cfg_path: &Path, only: &[Target]) -> Result<(Vec<Output>, Resolved, 
             });
         }
     }
-    Ok((outs, r, warnings))
+    let mut alfred_changes = vec![];
+    if want(Target::Alfred) && !cfg.alfred.hotkeys.is_empty() {
+        let (changes, ws) = alfred::plan(&cfg.alfred)?;
+        warnings.extend(ws);
+        alfred_changes = changes;
+    }
+    Ok(Gen {
+        outs,
+        r,
+        warnings,
+        alfred: alfred_changes,
+        alfred_cfg: cfg.alfred.clone(),
+    })
 }
 
 fn print_warnings(ws: &[String]) {
@@ -511,9 +579,9 @@ fn build(cfg: &Path, dry_run: bool, only: &[Target]) -> Result<()> {
     if !dry_run && cfg.with_file_name("hotkeys.schema.json").exists() {
         write_schemas(cfg, true)?;
     }
-    let (outs, r, ws) = generate(cfg, only)?;
-    print_warnings(&ws);
-    for o in &outs {
+    let g = generate(cfg, only)?;
+    print_warnings(&g.warnings);
+    for o in &g.outs {
         let status = match &o.old {
             Some(old) if *old == o.new => "unchanged",
             Some(_) => "updated",
@@ -529,7 +597,21 @@ fn build(cfg: &Path, dry_run: bool, only: &[Target]) -> Result<()> {
         };
         println!("{:<12} {} {}", o.target, tilde(&o.path), verb);
     }
-    println!("{}", summary(&r));
+    for c in &g.alfred {
+        if !dry_run {
+            alfred::apply(&g.alfred_cfg, c)?;
+        }
+        println!(
+            "{:<12} {} slot {}: {} -> {}{}",
+            "alfred",
+            c.workflow,
+            &c.slot_uid[..8.min(c.slot_uid.len())],
+            c.from.as_deref().unwrap_or("-"),
+            c.to,
+            if dry_run { " (would set)" } else { "" }
+        );
+    }
+    println!("{}", g.summary());
     Ok(())
 }
 
@@ -539,7 +621,24 @@ fn list(
     mode: Option<String>,
     query: Option<String>,
 ) -> Result<()> {
-    let r = config::resolve(&config::load(cfg)?)?;
+    let c = config::load(cfg)?;
+    let r = config::resolve(&c)?;
+    let alfred_rows = c.alfred.hotkeys.iter().filter(|h| !h.off).map(|h| {
+        [
+            h.key.clone(),
+            "default".into(),
+            "alfred".into(),
+            "alfred hotkeys".into(),
+            format!(
+                "workflow {}{}",
+                h.workflow,
+                h.desc
+                    .as_ref()
+                    .map(|d| format!(": {d}"))
+                    .unwrap_or_default()
+            ),
+        ]
+    });
     let rows: Vec<[String; 5]> = r
         .bindings
         .iter()
@@ -558,6 +657,9 @@ fn list(
             }
             [key, b.mode.clone(), tgt, b.group.clone(), act]
         })
+        .chain(alfred_rows.filter(|_| {
+            via.is_none_or(|v| v == Target::Alfred) && mode.as_ref().is_none_or(|m| m == "default")
+        }))
         .filter(|row| {
             query.as_ref().is_none_or(|q| {
                 row.iter()
@@ -674,8 +776,9 @@ fn main() -> Result<()> {
     }) {
         Cmd::Build { dry_run, only } => build(&cfg, dry_run, &only),
         Cmd::Diff { only } => {
-            let (outs, _, ws) = generate(&cfg, &only)?;
-            print_warnings(&ws);
+            let g = generate(&cfg, &only)?;
+            print_warnings(&g.warnings);
+            let outs = g.outs;
             let color = std::io::IsTerminal::is_terminal(&std::io::stdout());
             let mut any = false;
             for o in outs
@@ -685,18 +788,31 @@ fn main() -> Result<()> {
                 print!("{}", diff(o, color)?);
                 any = true;
             }
+            for c in &g.alfred {
+                println!(
+                    "alfred: {} slot {}: {} -> {}",
+                    c.workflow,
+                    &c.slot_uid[..8.min(c.slot_uid.len())],
+                    c.from.as_deref().unwrap_or("-"),
+                    c.to
+                );
+                any = true;
+            }
             if !any {
                 eprintln!("no changes");
             }
             Ok(())
         }
         Cmd::Check => {
-            let (_, r, ws) = generate(&cfg, &[])?;
-            print_warnings(&ws);
-            println!("ok: {}", summary(&r));
+            let g = generate(&cfg, &[])?;
+            print_warnings(&g.warnings);
+            println!("ok: {}", g.summary());
             Ok(())
         }
         Cmd::List { via, mode, query } => list(&cfg, via, mode, query),
+        Cmd::Import {
+            what: ImportWhat::Alfred { dry_run },
+        } => alfred::import(&cfg, dry_run),
         Cmd::Import {
             what:
                 ImportWhat::Karabiner {

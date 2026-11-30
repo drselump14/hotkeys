@@ -12,9 +12,11 @@
       "properties": {
         "skhd": { "type": "string", "default": "skhd.yaml" },
         "karabiner": { "type": "string", "default": "karabiner.yaml" },
-        "hammerspoon": { "type": "string", "default": "hammerspoon.yaml" }
+        "hammerspoon": { "type": "string", "default": "hammerspoon.yaml" },
+        "alfred": { "type": "string", "default": "alfred.yaml" }
       }
     },
+    "alfred": { "$ref": "#/definitions/alfred" },
     "karabiner": { "$ref": "#/definitions/karabiner" },
     "hammerspoon": { "$ref": "#/definitions/hammerspoon" },
     "skhd": { "$ref": "#/definitions/skhd" }
@@ -190,6 +192,29 @@
         "unless_apps": { "$ref": "#/definitions/apps" },
         "conditions": { "type": "array", "items": { "type": "object" } },
         "description": { "type": "string" }
+      }
+    },
+    "alfred": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "target_path": { "type": "string", "description": "Alfred.alfredpreferences (passed to alf as ALFRED_PREFS); default: the one Alfred uses." },
+        "cli": { "type": "string", "description": "The alf binary; default: alf on PATH, else ~/.local/bin/alf." },
+        "hotkeys": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["workflow", "key"],
+            "properties": {
+              "workflow": { "type": "string", "description": "Workflow bundle id or name." },
+              "key": { "$ref": "#/definitions/key" },
+              "slot": { "type": "string", "description": "Hotkey trigger uid prefix or note text, when the workflow has several." },
+              "desc": { "type": "string" },
+              "off": { "type": "boolean" }
+            }
+          }
+        }
       }
     },
     "kb_device": {

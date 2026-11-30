@@ -16,6 +16,8 @@ pub struct Config {
     pub karabiner: KarabinerCfg,
     #[serde(default)]
     pub hammerspoon: HsCfg,
+    #[serde(default)]
+    pub alfred: crate::alfred::AlfredCfg,
     /// app -> file holding that section (read by files.rs before parsing)
     #[serde(default)]
     #[allow(dead_code)]
@@ -250,6 +252,7 @@ pub enum Target {
     Skhd,
     Karabiner,
     Hammerspoon,
+    Alfred,
 }
 impl fmt::Display for Target {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -257,6 +260,7 @@ impl fmt::Display for Target {
             Target::Skhd => "skhd",
             Target::Karabiner => "karabiner",
             Target::Hammerspoon => "hammerspoon",
+            Target::Alfred => "alfred",
         })
     }
 }
@@ -491,7 +495,7 @@ fn resolve_one(cfg: &Config, g: &Group, b: &Bind, target: Target) -> Result<Bind
                 keys::hs_mods(&s.mods)?;
             }
         }
-        Target::Karabiner => {}
+        Target::Karabiner | Target::Alfred => {}
     }
 
     Ok(Binding {

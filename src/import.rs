@@ -52,6 +52,15 @@ pub const DOC_HAMMERSPOON: &str = r#"# hammerspoon.binds: same shape, actions:
 # hammerspoon.remaps: [{ from: ctrl+h, to: backspace, apps: [Slack] }]
 #   key -> key remaps (also unless_apps), via one event tap
 "#;
+pub const DOC_ALFRED: &str = r#"# alfred.hotkeys: keys of Alfred workflow hotkey triggers, set through the
+# `alf` CLI (`alf hotkey set`: only that slot's key, then Alfred reloads the
+# workflow); input mode, apps, etc. stay as set in Alfred.
+# `alf hotkey list --all` shows every slot.
+#   - { workflow: <bundle id or name>, key: ctrl+cmd+c }
+#   slot: <uid prefix or note text>   when a workflow has several hotkeys
+# Keys set in Alfred but not listed here are reported by `hotkeys check`.
+# target_path: Alfred.alfredpreferences (default: the one Alfred uses)
+"#;
 pub const DOC_KARABINER: &str = r#"# karabiner.rules: Karabiner complex-modification rules in YAML (its JSON
 # schema as-is) with shorthands: `type` defaults to basic;
 #   from: hyper+comma     to: cmd+left     to: [escape, { shell: cmd }]
@@ -79,6 +88,7 @@ pub fn doc_for(app: &str, single_file: bool) -> String {
         "skhd" => o.push_str(DOC_SKHD),
         "karabiner" => o.push_str(DOC_KARABINER),
         "hammerspoon" => o.push_str(DOC_HAMMERSPOON),
+        "alfred" => o.push_str(DOC_ALFRED),
         _ => {
             o.push_str(DOC_MAIN);
             if single_file {

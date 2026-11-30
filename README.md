@@ -7,6 +7,7 @@ hotkeys.yaml       overview (docs); may also hold sections
 skhd.yaml          skhd section (top level = its body)
 karabiner.yaml     karabiner section
 hammerspoon.yaml   hammerspoon section
+alfred.yaml        Alfred workflow hotkeys
 *.schema.json      editor schemas (yaml-language-server modeline in each file)
 ```
 
@@ -119,6 +120,17 @@ devices:
 ```
 
 `name` is a label (not written to karabiner.json; `tidy` fills it from connected devices, else vendor + product id), `keyboard: V:P` = `identifiers: { is_keyboard: true, vendor_id: V, product_id: P }`, `swap: [a, b]` = a->b and b->a first in `simple_modifications`.
+
+## Alfred workflow hotkeys
+
+```yaml
+# alfred.yaml
+hotkeys:
+  - { workflow: com.alfredapp.vitor.bannerbegone, key: ctrl+backspace }
+  - { workflow: Spotify Mini Player, slot: AE6160D1, key: hyper+f12 }   # slot: when a workflow has several
+```
+
+Alfred has no API for hotkeys; the [`alf`](../alfred_cli) CLI does the Alfred side: `hotkeys` reads slots with `alf hotkey list --all --json`, checks each change with `alf hotkey set … --dry-run`, and applies it with `alf hotkey set` (only `hotkey` / `hotmod` / `hotstring` of that trigger, then Alfred reloads the workflow). Input mode, related apps etc. stay as set in Alfred. `diff` / `build -n` show `old -> new` per slot. `hotkeys import alfred` writes alfred.yaml from the keys currently set; `check` reports keys set in Alfred but not listed, and Alfred keys take part in conflict checks. `alfred.cli` / `alfred.target_path` override the alf binary / prefs folder. Not managed: Alfred's own hotkeys (⌘Space, clipboard viewer).
 
 ## Hammerspoon remaps
 
