@@ -70,6 +70,8 @@ struct Field {
     value: String,
     choices: &'static [&'static str],
     is_key: bool,
+    /// cursor position in chars (text fields)
+    cur: usize,
 }
 
 impl Field {
@@ -77,14 +79,35 @@ impl Field {
         Field {
             label,
             value: v.to_string(),
+            cur: v.chars().count(),
             choices: &[],
             is_key: false,
         }
+    }
+    fn byte(&self, c: usize) -> usize {
+        self.value
+            .char_indices()
+            .nth(c)
+            .map_or(self.value.len(), |(b, _)| b)
+    }
+    fn cycle(&mut self, back: bool) {
+        let n = self.choices.len();
+        let i = self
+            .choices
+            .iter()
+            .position(|c| *c == self.value)
+            .unwrap_or(0);
+        self.value = self.choices[(i + if back { n - 1 } else { 1 }) % n].to_string();
+    }
+    fn set(&mut self, v: String) {
+        self.cur = v.chars().count();
+        self.value = v;
     }
     fn key(label: &'static str, v: &str) -> Self {
         Field {
             label,
             value: v.to_string(),
+            cur: v.chars().count(),
             choices: &[],
             is_key: true,
         }
@@ -93,6 +116,7 @@ impl Field {
         Field {
             label,
             value: v.to_string(),
+            cur: v.chars().count(),
             choices,
             is_key: false,
         }
@@ -106,6 +130,19 @@ struct Form {
     focus: usize,
     recording: bool,
     error: Option<String>,
+    /// vim normal mode (Esc from insert); `pending` holds a `d`/`c` operator
+    vi: bool,
+    pending: Option<char>,
+}
+
+impl Form {
+    /// Clamp text cursors for normal mode (on a char, not past the end).
+    fn normal(mut self) -> Self {
+        for f in &mut self.fields {
+            f.cur = f.cur.min(f.value.chars().count().saturating_sub(1));
+        }
+        self
+    }
 }
 
 enum Mode {
@@ -563,14 +600,19 @@ impl App {
             }
             Src::Karabiner => return None,
         };
-        Some(Form {
-            tgt,
-            src: Some(src),
-            fields,
-            focus: 0,
-            recording: false,
-            error: None,
-        })
+        Some(
+            Form {
+                tgt,
+                src: Some(src),
+                fields,
+                focus: 0,
+                recording: false,
+                error: None,
+                vi: true,
+                pending: None,
+            }
+            .normal(),
+        )
     }
 
     fn new_form(&self, tgt: Tgt, key: &str) -> Form {
@@ -631,7 +673,10 @@ impl App {
             focus,
             recording: false,
             error: None,
+            vi: true,
+            pending: None,
         }
+        .normal()
     }
 
     /// Apply a form to a candidate config; checked like `hotkeys check`.
@@ -1035,7 +1080,10 @@ fn draw(f: &mut Frame, app: &mut App) {
         hdr.push(Span::raw(format!("  /{}", app.search)));
     }
     if app.ai_rx.is_some() {
-        hdr.push(Span::styled("  ai: asking…", Style::new().fg(Color::Magenta)));
+        hdr.push(Span::styled(
+            "  ai: asking…",
+            Style::new().fg(Color::Magenta),
+        ));
     } else if let Some(hit) = &app.ai {
         hdr.push(Span::styled(
             format!("  ai: {}", hit.query),
@@ -1306,14 +1354,16 @@ fn draw_form(f: &mut Frame, form: &Form, enhanced: bool) {
     let a = centered(f.area(), 90, form.fields.len() as u16 + 7);
     f.render_widget(Clear, a);
     let title = format!(
-        " {} {} ",
+        " {} {} · {} ",
         if form.src.is_some() { "edit" } else { "new" },
-        form.tgt.name()
+        form.tgt.name(),
+        if form.vi { "NORMAL" } else { "INSERT" }
     );
     let mut lines = vec![];
     for (i, fld) in form.fields.iter().enumerate() {
         let focus = i == form.focus;
         let mut val = fld.value.clone();
+        let mut block: Option<(String, String, String)> = None;
         if !fld.choices.is_empty() {
             val = fld
                 .choices
@@ -1327,23 +1377,36 @@ fn draw_form(f: &mut Frame, form: &Form, enhanced: bool) {
                 })
                 .collect::<Vec<_>>()
                 .join(" ");
+        } else if focus && form.vi {
+            let ch: Vec<char> = fld.value.chars().collect();
+            let i = fld.cur.min(ch.len());
+            block = Some((
+                ch[..i].iter().collect(),
+                ch.get(i).map_or(" ".into(), |c| c.to_string()),
+                ch.get(i + 1..).unwrap_or(&[]).iter().collect(),
+            ));
         } else if focus {
-            val.push('▏');
+            val.insert(fld.byte(fld.cur), '▏');
         }
         if fld.is_key && focus && form.recording {
             val = "press the key combo…".into();
         }
-        let mut spans = vec![
-            Span::styled(
-                format!(" {:>12}  ", fld.label),
-                if focus {
-                    Style::new().bold().fg(Color::Cyan)
-                } else {
-                    Style::new().dim()
-                },
-            ),
-            Span::raw(val),
-        ];
+        let mut spans = vec![Span::styled(
+            format!(" {:>12}  ", fld.label),
+            if focus {
+                Style::new().bold().fg(Color::Cyan)
+            } else {
+                Style::new().dim()
+            },
+        )];
+        match block {
+            Some((a, b, c)) => spans.extend([
+                Span::raw(a),
+                Span::styled(b, Style::new().reversed()),
+                Span::raw(c),
+            ]),
+            None => spans.push(Span::raw(val)),
+        }
         if fld.is_key && !fld.value.is_empty() {
             let ok = fld.value.contains('{') || keys::parse(&fld.value).is_ok();
             spans.push(Span::styled(
@@ -1368,7 +1431,7 @@ fn draw_form(f: &mut Frame, form: &Form, enhanced: bool) {
         ""
     };
     lines.push(Line::from(Span::styled(
-        format!(" Tab/↑↓ field · ←→ choice{rec} · Enter apply · Esc cancel"),
+        format!(" Tab/↑↓ field · ←→ choice/cursor{rec} · Enter apply · i insert · Esc normal · q/Esc close"),
         Style::new().dim(),
     )));
     f.render_widget(
@@ -1380,6 +1443,173 @@ fn draw_form(f: &mut Frame, form: &Form, enhanced: bool) {
 }
 
 // ------------------------------------------------------------ input
+
+/// Vim normal mode inside a form field: motions `h l 0 ^ $ w b e`,
+/// `x X D C s S`, operators `d`/`c` with a motion (or `dd`/`cc`),
+/// `i a I A` back to insert, `j k` between fields.
+fn vi_normal(form: &mut Form, k: &KeyEvent) {
+    let n = form.fields.len();
+    let pending = form.pending.take();
+    let c = match k.code {
+        KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => c,
+        KeyCode::Left => 'h',
+        KeyCode::Right => 'l',
+        KeyCode::Down | KeyCode::Tab => 'j',
+        KeyCode::Up | KeyCode::BackTab => 'k',
+        KeyCode::Home => '0',
+        KeyCode::End => '$',
+        KeyCode::Delete => 'x',
+        _ => return,
+    };
+    match c {
+        'j' => form.focus = (form.focus + 1) % n,
+        'k' => form.focus = (form.focus + n - 1) % n,
+        _ => {}
+    }
+    let fld = &mut form.fields[form.focus];
+    if matches!(c, 'j' | 'k') {
+        fld.cur = fld.cur.min(fld.value.chars().count().saturating_sub(1));
+        return;
+    }
+    if !fld.choices.is_empty() {
+        match c {
+            'h' => fld.cycle(true),
+            'l' | ' ' => fld.cycle(false),
+            _ => {}
+        }
+        return;
+    }
+    let ch: Vec<char> = fld.value.chars().collect();
+    let len = ch.len();
+    let cur = fld.cur.min(len);
+    // delete chars [a, b) and leave the cursor at a
+    let cut = |fld: &mut Field, a: usize, b: usize| {
+        fld.value = ch[..a].iter().chain(&ch[b.min(len)..]).collect();
+        fld.cur = a;
+    };
+    if let Some(op) = pending {
+        let range = if c == op {
+            Some((0, len))
+        } else {
+            vi_motion(&ch, cur, if op == 'c' && c == 'w' { 'e' } else { c }).map(|(t, incl)| {
+                if t < cur {
+                    (t, cur)
+                } else {
+                    (cur, if incl { t + 1 } else { t })
+                }
+            })
+        };
+        if let Some((a, b)) = range {
+            cut(fld, a, b);
+            form.vi = op == 'd';
+        }
+    } else {
+        match c {
+            'd' | 'c' => form.pending = Some(c),
+            'i' => form.vi = false,
+            'a' => {
+                fld.cur = (cur + 1).min(len);
+                form.vi = false;
+            }
+            'I' => {
+                fld.cur = 0;
+                form.vi = false;
+            }
+            'A' => {
+                fld.cur = len;
+                form.vi = false;
+            }
+            'x' if cur < len => cut(fld, cur, cur + 1),
+            'X' if cur > 0 => cut(fld, cur - 1, cur),
+            's' => {
+                cut(fld, cur, cur + 1);
+                form.vi = false;
+            }
+            'D' => cut(fld, cur, len),
+            'C' => {
+                cut(fld, cur, len);
+                form.vi = false;
+            }
+            'S' => {
+                cut(fld, 0, len);
+                form.vi = false;
+            }
+            _ => {
+                if let Some((t, _)) = vi_motion(&ch, cur, c) {
+                    fld.cur = t;
+                }
+            }
+        }
+    }
+    if form.vi {
+        fld.cur = fld.cur.min(fld.value.chars().count().saturating_sub(1));
+    }
+}
+
+/// Target of a vim motion from `cur`, and whether an operator includes it.
+fn vi_motion(ch: &[char], cur: usize, m: char) -> Option<(usize, bool)> {
+    let len = ch.len();
+    let class = |c: char| {
+        if c.is_whitespace() {
+            0
+        } else if c.is_alphanumeric() || c == '_' {
+            1
+        } else {
+            2
+        }
+    };
+    Some(match m {
+        'h' => (cur.saturating_sub(1), false),
+        'l' | ' ' => ((cur + 1).min(len), false),
+        '0' => (0, false),
+        '^' => (
+            ch.iter().position(|c| !c.is_whitespace()).unwrap_or(0),
+            false,
+        ),
+        '$' => (len.saturating_sub(1), true),
+        'w' => {
+            let mut i = cur;
+            if i < len {
+                let cl = class(ch[i]);
+                while i < len && cl != 0 && class(ch[i]) == cl {
+                    i += 1;
+                }
+            }
+            while i < len && class(ch[i]) == 0 {
+                i += 1;
+            }
+            (i, false)
+        }
+        'b' => {
+            let mut i = cur.min(len);
+            while i > 0 && class(ch[i - 1]) == 0 {
+                i -= 1;
+            }
+            if i > 0 {
+                let cl = class(ch[i - 1]);
+                while i > 0 && class(ch[i - 1]) == cl {
+                    i -= 1;
+                }
+            }
+            (i, false)
+        }
+        'e' => {
+            let mut i = cur + 1;
+            while i < len && class(ch[i]) == 0 {
+                i += 1;
+            }
+            if i >= len {
+                return Some((len.saturating_sub(1), true));
+            }
+            let cl = class(ch[i]);
+            while i + 1 < len && class(ch[i + 1]) == cl {
+                i += 1;
+            }
+            (i, true)
+        }
+        _ => return None,
+    })
+}
 
 enum Flow {
     Go,
@@ -1438,17 +1668,29 @@ fn on_key(app: &mut App, k: KeyEvent) -> Flow {
             if form.recording {
                 // first non-modifier press is the combo
                 if let Some(spec) = spec_of(&k) {
-                    form.fields[form.focus].value = spec;
+                    form.fields[form.focus].set(spec);
                     form.recording = false;
                     let _ = execute!(std::io::stdout(), PopKeyboardEnhancementFlags);
                 }
                 app.mode = Mode::Form(form);
                 return Flow::Go;
             }
+            let ctrl_r = k.code == KeyCode::Char('r') && k.modifiers == KeyModifiers::CONTROL;
+            if form.vi && k.code != KeyCode::Enter && !ctrl_r {
+                if matches!(k.code, KeyCode::Esc | KeyCode::Char('q')) && form.pending.is_none() {
+                    return Flow::Go;
+                }
+                vi_normal(&mut form, &k);
+                app.mode = Mode::Form(form);
+                return Flow::Go;
+            }
             let n = form.fields.len();
             let fld = &mut form.fields[form.focus];
             match (k.code, k.modifiers) {
-                (KeyCode::Esc, _) => return Flow::Go,
+                (KeyCode::Esc, _) => {
+                    form.vi = true;
+                    fld.cur = fld.cur.saturating_sub(1);
+                }
                 (KeyCode::Tab | KeyCode::Down, _) => form.focus = (form.focus + 1) % n,
                 (KeyCode::BackTab | KeyCode::Up, _) => form.focus = (form.focus + n - 1) % n,
                 (KeyCode::Char('r'), KeyModifiers::CONTROL) if fld.is_key && app.enhanced => {
@@ -1460,25 +1702,34 @@ fn on_key(app: &mut App, k: KeyEvent) -> Flow {
                 (KeyCode::Left | KeyCode::Right | KeyCode::Char(' '), _)
                     if !fld.choices.is_empty() =>
                 {
-                    let i = fld
-                        .choices
-                        .iter()
-                        .position(|c| *c == fld.value)
-                        .unwrap_or(0);
-                    let d = if k.code == KeyCode::Left {
-                        fld.choices.len() - 1
-                    } else {
-                        1
-                    };
-                    fld.value = fld.choices[(i + d) % fld.choices.len()].to_string();
+                    fld.cycle(k.code == KeyCode::Left)
                 }
-                (KeyCode::Backspace, _) if fld.choices.is_empty() => {
-                    fld.value.pop();
+                (KeyCode::Left, _) if fld.choices.is_empty() => fld.cur = fld.cur.saturating_sub(1),
+                (KeyCode::Right, _) if fld.choices.is_empty() => {
+                    fld.cur = (fld.cur + 1).min(fld.value.chars().count())
+                }
+                (KeyCode::Home, _) => fld.cur = 0,
+                (KeyCode::Char('a'), KeyModifiers::CONTROL) => fld.cur = 0,
+                (KeyCode::End, _) | (KeyCode::Char('e'), KeyModifiers::CONTROL) => {
+                    fld.cur = fld.value.chars().count()
+                }
+                (KeyCode::Backspace, _) if fld.choices.is_empty() && fld.cur > 0 => {
+                    fld.cur -= 1;
+                    let b = fld.byte(fld.cur);
+                    fld.value.remove(b);
+                }
+                (KeyCode::Delete, _)
+                    if fld.choices.is_empty() && fld.cur < fld.value.chars().count() =>
+                {
+                    let b = fld.byte(fld.cur);
+                    fld.value.remove(b);
                 }
                 (KeyCode::Char(c), m)
                     if fld.choices.is_empty() && !m.contains(KeyModifiers::CONTROL) =>
                 {
-                    fld.value.push(c)
+                    let b = fld.byte(fld.cur);
+                    fld.value.insert(b, c);
+                    fld.cur += 1;
                 }
                 (KeyCode::Enter, _) => match app
                     .apply_form(&form)
@@ -1863,6 +2114,82 @@ mod tests {
                 println!("{}", String::from_utf8_lossy(line));
             }
         }
+    }
+
+    #[test]
+    fn form_text_cursor_moves_and_edits() {
+        let (dir, main) = temp_cfg();
+        let mut app = App::new(&main, false).unwrap();
+        let mut f = app.new_form(Tgt::HsRemap, "");
+        f.focus = 1;
+        f.fields[1].set("bckspace".into());
+        f.vi = false;
+        app.mode = Mode::Form(f);
+        let k = |app: &mut App, c| {
+            on_key(app, kev(c, KeyModifiers::NONE));
+        };
+        for _ in 0..7 {
+            k(&mut app, KeyCode::Left);
+        }
+        k(&mut app, KeyCode::Char('a'));
+        k(&mut app, KeyCode::End);
+        k(&mut app, KeyCode::Backspace);
+        k(&mut app, KeyCode::Home);
+        k(&mut app, KeyCode::Delete);
+        k(&mut app, KeyCode::Right);
+        k(&mut app, KeyCode::Right);
+        let Mode::Form(f) = &app.mode else { panic!() };
+        assert_eq!(f.fields[1].value, "ackspac");
+        assert_eq!(f.fields[1].cur, 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn form_vim_normal_mode() {
+        let (dir, main) = temp_cfg();
+        let mut app = App::new(&main, false).unwrap();
+        let mut f = app.new_form(Tgt::HsRemap, "");
+        f.focus = 1;
+        f.fields[1].set("cmd+shift+left".into());
+        app.mode = Mode::Form(f);
+        let keys = |app: &mut App, ks: &str| {
+            for c in ks.chars() {
+                let code = if c == '\x1b' {
+                    KeyCode::Esc
+                } else {
+                    KeyCode::Char(c)
+                };
+                on_key(app, kev(code, KeyModifiers::NONE));
+            }
+        };
+        let val = |app: &App| match &app.mode {
+            Mode::Form(f) => (f.fields[1].value.clone(), f.fields[1].cur, f.vi),
+            _ => panic!("form closed"),
+        };
+        let f = app.form_for(Src::Skhd(0, 0)).unwrap();
+        assert!(f.vi, "forms open in normal mode");
+        keys(&mut app, "0wwdw"); // to "shift", delete it
+        assert_eq!(val(&app), ("cmd++left".into(), 4, true));
+        keys(&mut app, "x$");
+        assert_eq!(val(&app), ("cmd+left".into(), 7, true));
+        keys(&mut app, "bcwright\x1b");
+        assert_eq!(val(&app), ("cmd+right".into(), 8, true));
+        keys(&mut app, "0cwalt\x1bAx\x1b");
+        assert_eq!(val(&app), ("alt+rightx".into(), 9, true));
+        keys(&mut app, "x");
+        assert_eq!(val(&app), ("alt+right".into(), 8, true));
+        keys(&mut app, "X");
+        assert_eq!(val(&app), ("alt+rigt".into(), 7, true));
+        keys(&mut app, "dd");
+        assert_eq!(val(&app), ("".into(), 0, true));
+        keys(&mut app, "\x1b"); // Esc in normal cancels
+        assert!(matches!(app.mode, Mode::Normal));
+        app.mode = Mode::Form(app.form_for(Src::Skhd(0, 0)).unwrap());
+        keys(&mut app, "jAq"); // q in insert is text
+        assert!(val(&app).0.ends_with('q'));
+        keys(&mut app, "\x1bq"); // q in normal closes
+        assert!(matches!(app.mode, Mode::Normal));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

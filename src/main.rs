@@ -682,7 +682,15 @@ fn list(
         // model sees key | tool | mode | group | action, like the TUI
         let cells: Vec<Vec<String>> = rows
             .iter()
-            .map(|r| vec![r[0].clone(), r[2].clone(), r[1].clone(), r[3].clone(), r[4].clone()])
+            .map(|r| {
+                vec![
+                    r[0].clone(),
+                    r[2].clone(),
+                    r[1].clone(),
+                    r[3].clone(),
+                    r[4].clone(),
+                ]
+            })
             .collect();
         let a = ai::ask(&cells, q)?;
         rows = a.ids.iter().map(|&i| rows[i].clone()).collect();
